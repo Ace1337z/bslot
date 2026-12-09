@@ -1,1 +1,1 @@
-wget -qO /tmp/slot-b.sh https://raw.githubusercontent.com/Ace1337z/bslot/0e892e6fd82370b91e76201c1443917e36f3b0dd/slot-b.sh && echo '4b0fedb9e2efa4e266f85a69b30b88ed2734e92e5ae2c09f3a03b1e779f9e0da  /tmp/slot-b.sh' | sha256sum -c - && sh /tmp/slot-b.sh switch
+wget -qO /tmp/slot-b.sh https://raw.githubusercontent.com/Ace1337z/bslot/a7922c969134693a21e68fda9ca2bdcaa640fd0e/slot-b.sh && echo '2d9890a2f231f19a7205d8e4df0a4ee335a41e33d22281482bcbad606d627125  /tmp/slot-b.sh' | sha256sum -c - && sh /tmp/slot-b.sh switch
