@@ -14,7 +14,7 @@ part(){
  grep -qx "PARTNAME=$2" "$sys/uevent" && [ "$(cat "$sys/size")" = "$3" ] && [ -b "/dev/mmcblk0p$1" ] || stop "Unexpected $2 partition"
 }
 main(){
- mode=${1:-switch}; [ "$#" -le 1 ] || stop 'Expected check or switch'
+ mode=${1:-check}; [ "$#" -le 1 ] || stop 'Expected check or switch'
  case "$mode" in check|switch) ;; *) stop 'Expected check or switch';; esac
  [ "$(id -u)" = 0 ] || stop 'Run on the router as root'
  tr '\000' '\n' </proc/device-tree/compatible | grep -Fxq telstra,meteor2 || stop 'Wrong board'
@@ -41,8 +41,10 @@ main(){
  sha256sum "$d/misc.before"
  [ "$mode" = switch ] || return 0
  echo 'Copy that backup off this router and verify its SHA-256 before continuing.'
- printf 'Backup verified and recovery available? Select B for the next cold boot? [y/N] ' >/dev/tty
- IFS= read -r ans </dev/tty || stop 'Interactive terminal required'
+ # A ttyd shell can have a terminal on stdin without a controlling /dev/tty.
+ [ -t 0 ] || stop 'Paste the download-and-run command into an interactive router terminal; do not pipe this script to sh'
+ printf 'Backup verified and recovery available? Select B for the next cold boot? [y/N] ' >&2
+ IFS= read -r ans || stop 'Interactive terminal required'
  case "$ans" in y|Y|yes|YES|Yes) ;; *) stop 'Cancelled';; esac
  cmp -s "$p" "$d/misc.before" || stop 'Selector changed'
  ro=$(blockdev --getro "$p"); case "$ro" in
