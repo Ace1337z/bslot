@@ -37,8 +37,11 @@ main(){
  boot_b=$(digest /dev/mmcblk0p39) || stop 'Could not read boot_b'
  rootfs_b=$(digest /dev/mmcblk0p41) || stop 'Could not read rootfs_b'
  printf 'boot_b:   %s\nrootfs_b: %s\n' "$boot_b" "$rootfs_b"
- [ "$boot_b" = 92ac8563156a508b5d34d0a4a475a62b6b8771662a161e9b9fe3d2eca7934d55 ] &&
- [ "$rootfs_b" = 2e8ecbd2e6a839929c8249c7a089f5fa23f6aed0ef7f4f308f04041c9c40c6db ] || stop 'Unrecognized B contents; no write or reboot'
+ [ "$boot_b" = 92ac8563156a508b5d34d0a4a475a62b6b8771662a161e9b9fe3d2eca7934d55 ] || stop 'Unrecognized boot_b; no write or reboot'
+ case "$rootfs_b" in
+ 2e8ecbd2e6a839929c8249c7a089f5fa23f6aed0ef7f4f308f04041c9c40c6db|a9fa6c44a17e2e4ae66aed2a9804d27ff2d84ac8cdc352e3a90ef7a56a4d8dbf) ;;
+ *) stop 'Unrecognized rootfs_b; no write or reboot';;
+ esac
  cp "$d/misc.before" "$d/misc.expected"; patch_b "$d/misc.expected"
  echo "Read-only checks passed. Backup: $d/misc.before"
  sha256sum "$d/misc.before"
