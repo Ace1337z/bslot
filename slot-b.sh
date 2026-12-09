@@ -34,8 +34,11 @@ main(){
  00414230000000000f0001010e030101|00414230000000000f0000000e030101|00414230000000000f0201010e020101) ;;
  *) stop 'Unknown selector layout or B not marked successful';; esac
  echo 'Checking complete stock B payloads. Nothing written.'
- [ "$(digest /dev/mmcblk0p39)" = 92ac8563156a508b5d34d0a4a475a62b6b8771662a161e9b9fe3d2eca7934d55 ] &&
- [ "$(digest /dev/mmcblk0p41)" = 2e8ecbd2e6a839929c8249c7a089f5fa23f6aed0ef7f4f308f04041c9c40c6db ] || stop 'Unrecognized B contents; no override'
+ boot_b=$(digest /dev/mmcblk0p39) || stop 'Could not read boot_b'
+ rootfs_b=$(digest /dev/mmcblk0p41) || stop 'Could not read rootfs_b'
+ printf 'boot_b:   %s\nrootfs_b: %s\n' "$boot_b" "$rootfs_b"
+ [ "$boot_b" = 92ac8563156a508b5d34d0a4a475a62b6b8771662a161e9b9fe3d2eca7934d55 ] &&
+ [ "$rootfs_b" = 2e8ecbd2e6a839929c8249c7a089f5fa23f6aed0ef7f4f308f04041c9c40c6db ] || stop 'Unrecognized B contents; no write or reboot'
  cp "$d/misc.before" "$d/misc.expected"; patch_b "$d/misc.expected"
  echo "Read-only checks passed. Backup: $d/misc.before"
  sha256sum "$d/misc.before"
@@ -43,7 +46,7 @@ main(){
  echo 'Copy that backup off this router and verify its SHA-256 before continuing.'
  # A ttyd shell can have a terminal on stdin without a controlling /dev/tty.
  [ -t 0 ] || stop 'Paste the download-and-run command into an interactive router terminal; do not pipe this script to sh'
- printf 'Backup verified and recovery available? Select B for the next cold boot? [y/N] ' >&2
+ printf 'Backup verified and recovery available? Switch to B and reboot now? [y/N] ' >&2
  IFS= read -r ans || stop 'Interactive terminal required'
  case "$ans" in y|Y|yes|YES|Yes) ;; *) stop 'Cancelled';; esac
  cmp -s "$p" "$d/misc.before" || stop 'Selector changed'
@@ -56,7 +59,8 @@ main(){
    stop 'Original selector restored. Do not reboot.'
  fi
  sync
- echo 'Full selector verified. B is preferred. No reboot or partition erase performed.'
- echo 'Cold boot: unplug power, wait 10 seconds, reconnect. Confirm bootslot=b and root=/dev/mmcblk0p41.'
+ if [ "$ro" = 1 ]; then blockdev --setro "$p" || stop 'Could not restore read-only protection; not rebooting'; fi
+ echo 'Full selector verified. Rebooting to slot B.'
+ /sbin/reboot
 }
 main "$@"
