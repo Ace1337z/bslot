@@ -31,7 +31,7 @@ main(){
    rm -rf /tmp/aw1000-slot-a.lock; mkdir /tmp/aw1000-slot-a.lock || stop 'Could not take lock'
  fi
  echo $$ > /tmp/aw1000-slot-a.lock/pid
- trap 'rmdir /tmp/aw1000-slot-a.lock' EXIT
+ trap 'rm -rf /tmp/aw1000-slot-a.lock' EXIT
  d=$(mktemp -d /tmp/aw1000-selector.XXXXXXXX)
  cat "$p" > "$d/misc.before"
  [ "$(wc -c < "$d/misc.before")" -eq 524288 ] && cmp -s "$p" "$d/misc.before" || stop 'Backup verification failed'
@@ -41,7 +41,10 @@ main(){
  boot_a=$(digest /dev/mmcblk0p26) || stop 'Could not read boot_a'
  printf 'boot_a: %s\n' "$boot_a"
  bhead=$(hexdump -n 8 -v -e '1/1 "%02x"' /dev/mmcblk0p26)
- case "$bhead" in 414e4452*|00000000|ffffffff) stop 'boot_a is blank or not a boot image; no write or reboot';; esac
+ case "$bhead" in
+  414e4452|a8e5d9b3) ;;
+  *) stop "boot_a does not start with a boot-image magic ($bhead); no write or reboot";;
+ esac
  # Match the immutable SquashFS, not the mutable settings area following it.
  header=$(hexdump -n 4 -v -e '1/1 "%02x"' /dev/mmcblk0p28)
  [ "$header" = 68737173 ] || stop 'No SquashFS on A'

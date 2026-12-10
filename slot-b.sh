@@ -32,7 +32,7 @@ main(){
    mkdir /tmp/aw1000-slot-b.lock || stop 'Could not take lock'
  fi
  echo $$ > /tmp/aw1000-slot-b.lock/pid
- trap 'rmdir /tmp/aw1000-slot-b.lock' EXIT
+ trap 'rm -rf /tmp/aw1000-slot-b.lock' EXIT
  d=$(mktemp -d /tmp/aw1000-selector.XXXXXXXX)
  cat "$p" > "$d/misc.before"
  [ "$(wc -c < "$d/misc.before")" -eq 524288 ] && cmp -s "$p" "$d/misc.before" || stop 'Backup verification failed'
@@ -45,12 +45,13 @@ main(){
  printf 'boot_b:   %s\nrootfs_b: %s\n' "$boot_b" "$rootfs_b"
  # Generic sanity: the boot partition must look like a bootable image and the
  # rootfs like a SquashFS, so a blank or garbage slot is still refused.
- bhead=$(hexdump -n 8 -v -e '1/1 "%02x"' /dev/mmcblk0p39)
+ bhead=$(hexdump -n 8 -v -e '1/1 "%02x"' /dev/mmcblk0p39 | tr 'A-F' 'a-f')
  case "$bhead" in
- 414e4452*|00000000|ffffffff) stop 'boot_b is blank or not a boot image; no write or reboot';;
+  414e4452|a8e5d9b3) ;;  # ANDROID! / vendor boot magic
+  *) stop "boot_b does not start with a boot-image magic ($bhead); no write or reboot";;
  esac
- rmagic=$(hexdump -n 4 -v -e '1/1 "%02x"' /dev/mmcblk0p41)
- [ "$rmagic" = 68737173 ] || [ "$rmagic" = 55aa55aa ] || stop 'rootfs_b has no SquashFS/UBI signature; no write or reboot'
+ rmagic=$(hexdump -n 4 -v -e '1/1 "%02x"' /dev/mmcblk0p41 | tr 'A-F' 'a-f')
+ case "$rmagic" in 68737173|55aa55aa) ;; *) stop "rootfs_b has no SquashFS/UBI magic ($rmagic); no write or reboot";; esac
  cp "$d/misc.before" "$d/misc.expected"; patch_b "$d/misc.expected"
  echo "Read-only checks passed. Backup: $d/misc.before"
  sha256sum "$d/misc.before"
