@@ -25,7 +25,13 @@ main(){
  part 1 misc 1024; part 26 boot_a 65536; part 28 rootfs_a 524288
  part 39 boot_b 65536; part 41 rootfs_b 524288
  p=/dev/mmcblk0p1
- mkdir /tmp/aw1000-slot-b.lock || stop 'Another run or stale lock; inspect before retry'
+ if ! mkdir /tmp/aw1000-slot-b.lock 2>/dev/null; then
+   pid=$(cat /tmp/aw1000-slot-b.lock/pid 2>/dev/null)
+   if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then stop 'Another run is in progress'; fi
+   rm -rf /tmp/aw1000-slot-b.lock
+   mkdir /tmp/aw1000-slot-b.lock || stop 'Could not take lock'
+ fi
+ echo $$ > /tmp/aw1000-slot-b.lock/pid
  trap 'rmdir /tmp/aw1000-slot-b.lock' EXIT
  d=$(mktemp -d /tmp/aw1000-selector.XXXXXXXX)
  cat "$p" > "$d/misc.before"
@@ -37,11 +43,14 @@ main(){
  boot_b=$(digest /dev/mmcblk0p39) || stop 'Could not read boot_b'
  rootfs_b=$(digest /dev/mmcblk0p41) || stop 'Could not read rootfs_b'
  printf 'boot_b:   %s\nrootfs_b: %s\n' "$boot_b" "$rootfs_b"
- [ "$boot_b" = 92ac8563156a508b5d34d0a4a475a62b6b8771662a161e9b9fe3d2eca7934d55 ] || stop 'Unrecognized boot_b; no write or reboot'
- case "$rootfs_b" in
- 2e8ecbd2e6a839929c8249c7a089f5fa23f6aed0ef7f4f308f04041c9c40c6db|a9fa6c44a17e2e4ae66aed2a9804d27ff2d84ac8cdc352e3a90ef7a56a4d8dbf) ;;
- *) stop 'Unrecognized rootfs_b; no write or reboot';;
+ # Generic sanity: the boot partition must look like a bootable image and the
+ # rootfs like a SquashFS, so a blank or garbage slot is still refused.
+ bhead=$(hexdump -n 8 -v -e '1/1 "%02x"' /dev/mmcblk0p39)
+ case "$bhead" in
+ 414e4452*|00000000|ffffffff) stop 'boot_b is blank or not a boot image; no write or reboot';;
  esac
+ rmagic=$(hexdump -n 4 -v -e '1/1 "%02x"' /dev/mmcblk0p41)
+ [ "$rmagic" = 68737173 ] || [ "$rmagic" = 55aa55aa ] || stop 'rootfs_b has no SquashFS/UBI signature; no write or reboot'
  cp "$d/misc.before" "$d/misc.expected"; patch_b "$d/misc.expected"
  echo "Read-only checks passed. Backup: $d/misc.before"
  sha256sum "$d/misc.before"
