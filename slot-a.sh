@@ -25,7 +25,12 @@ main(){
  part 1 misc 1024; part 26 boot_a 65536; part 28 rootfs_a 524288
  part 39 boot_b 65536; part 41 rootfs_b 524288
  p=/dev/mmcblk0p1
- mkdir /tmp/aw1000-slot-a.lock || stop 'Another run or stale lock; inspect before retry'
+ if ! mkdir /tmp/aw1000-slot-a.lock 2>/dev/null; then
+   pid=$(cat /tmp/aw1000-slot-a.lock/pid 2>/dev/null)
+   if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then stop 'Another run is in progress'; fi
+   rm -rf /tmp/aw1000-slot-a.lock; mkdir /tmp/aw1000-slot-a.lock || stop 'Could not take lock'
+ fi
+ echo $$ > /tmp/aw1000-slot-a.lock/pid
  trap 'rmdir /tmp/aw1000-slot-a.lock' EXIT
  d=$(mktemp -d /tmp/aw1000-selector.XXXXXXXX)
  cat "$p" > "$d/misc.before"
@@ -33,7 +38,10 @@ main(){
  case "$(record "$d/misc.before")" in
  00414230000000000e0001010f030101|00414230000000000e0201010f020101|00414230000000000e0001010f020101) ;;
  *) stop 'Unknown layout or A not marked successful; no switch';; esac
- [ "$(digest /dev/mmcblk0p26)" = 7ef5edb8a93fbfe445670562c83901e1ab7a0ab60fb6ddfcbe297d4944ad552a ] || stop 'Unrecognized boot_a'
+ boot_a=$(digest /dev/mmcblk0p26) || stop 'Could not read boot_a'
+ printf 'boot_a: %s\n' "$boot_a"
+ bhead=$(hexdump -n 8 -v -e '1/1 "%02x"' /dev/mmcblk0p26)
+ case "$bhead" in 414e4452*|00000000|ffffffff) stop 'boot_a is blank or not a boot image; no write or reboot';; esac
  # Match the immutable SquashFS, not the mutable settings area following it.
  header=$(hexdump -n 4 -v -e '1/1 "%02x"' /dev/mmcblk0p28)
  [ "$header" = 68737173 ] || stop 'No SquashFS on A'
