@@ -68,13 +68,16 @@ main(){
  IFS= read -r ans || stop 'Interactive terminal required'
  case "$ans" in y|Y|yes|YES|Yes) ;; *) stop 'Cancelled';; esac
  cmp -s "$p" "$d/misc.before" || stop 'Selector changed'
- [ "$(cat /sys/class/block/mmcblk0p1/ro)" = 0 ] || stop 'misc is read-only; not unlocking it'
+ ro=$(blockdev --getro "$p"); case "$ro" in
+ 1) trap 'blockdev --setro "$p"; rmdir /tmp/aw1000-slot-a.lock' EXIT; blockdev --setrw "$p";;
+ 0) ;; *) stop 'Unknown write protection';; esac
  if ! patch_a "$p" || ! cmp -s "$p" "$d/misc.expected"; then
    for off in 2056 2060; do dd if="$d/misc.before" of="$p" bs=1 skip="$off" seek="$off" count=1 conv=notrunc,fsync || stop 'Restore failed. Keep power on.'; done
    cmp -s "$p" "$d/misc.before" || stop 'Restore verification failed. Keep power on.'
    stop 'Original selector restored. Do not reboot.'
  fi
  sync
+ if [ "$ro" = 1 ]; then blockdev --setro "$p" || stop 'Could not restore read-only protection; not rebooting'; fi
  echo 'Full selector verified. Rebooting to slot A.'
  /sbin/reboot
 }
