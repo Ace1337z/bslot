@@ -45,7 +45,7 @@ main(){
  printf 'boot_b:   %s\nrootfs_b: %s\n' "$boot_b" "$rootfs_b"
  # Generic sanity: the boot partition must look like a bootable image and the
  # rootfs like a SquashFS, so a blank or garbage slot is still refused.
- bhead=$(hexdump -n 8 -v -e '1/1 "%02x"' /dev/mmcblk0p39 | tr 'A-F' 'a-f')
+ bhead=$(hexdump -n 4 -v -e '1/1 "%02x"' /dev/mmcblk0p39 | tr 'A-F' 'a-f')
  case "$bhead" in
   414e4452|a8e5d9b3) ;;  # ANDROID! / vendor boot magic
   *) stop "boot_b does not start with a boot-image magic ($bhead); no write or reboot";;
