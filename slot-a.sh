@@ -84,7 +84,8 @@ esac
  [ -t 0 ] || stop 'Paste the download-and-run command into an interactive router terminal; do not pipe this script to sh'
  printf 'Backup verified and recovery available? Switch to A and reboot now? [y/N] ' >&2
  IFS= read -r ans || stop 'Interactive terminal required'
- case "$ans" in y|Y|yes|YES|Yes) ;; *) stop 'Cancelled';; esac
+ ans=$(printf '%s' "$ans" | tr -d ' \r\t' | tr 'A-Z' 'a-z')
+ case "$ans" in y|yes) ;; *) stop "Cancelled (input '$ans')";; esac
  cmp -s "$p" "$d/misc.before" || stop 'Selector changed'
  ro=$(blockdev --getro "$p"); case "$ro" in
  1) trap 'blockdev --setro "$p"; rmdir /tmp/aw1000-slot-a.lock' EXIT; blockdev --setrw "$p";;
