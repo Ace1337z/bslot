@@ -14,14 +14,15 @@ part(){
  grep -qx "PARTNAME=$2" "$sys/uevent" && [ "$(cat "$sys/size")" = "$3" ] && [ -b "/dev/mmcblk0p$1" ] || stop "Unexpected $2 partition"
 }
 main(){
- mode=${1:-check}; [ "$#" -le 1 ] || stop 'Expected check or switch'
+ mode=${1:-check}; force=${2:-}
  case "$mode" in check|switch) ;; *) stop 'Expected check or switch';; esac
+ case "$force" in ''|--force-payload) ;; *) stop "Unknown option: $force";; esac
  [ "$(id -u)" = 0 ] || stop 'Run on the router as root'
  tr '\000' '\n' </proc/device-tree/compatible | grep -Fxq telstra,meteor2 || stop 'Wrong board'
  cmd=" $(cat /proc/cmdline) "
  case "$cmd" in *' bootslot=b '*) stop 'Already running B; no change';; *' bootslot=a '*) ;; *) stop 'Unknown slot';; esac
  case "$cmd" in *' root=/dev/mmcblk0p28 '*) ;; *) stop 'Unexpected root partition';; esac
- [ "$(uname -r)" = 6.12.118 ] || stop 'Unsupported source kernel'
+ case "$(uname -r)" in 6.12.*) ;; *) stop "Unsupported source kernel $(uname -r); expected 6.12.x";; esac
  part 1 misc 1024; part 26 boot_a 65536; part 28 rootfs_a 524288
  part 39 boot_b 65536; part 41 rootfs_b 524288
  p=/dev/mmcblk0p1
@@ -36,9 +37,16 @@ main(){
  d=$(mktemp -d /tmp/aw1000-selector.XXXXXXXX)
  cat "$p" > "$d/misc.before"
  [ "$(wc -c < "$d/misc.before")" -eq 524288 ] && cmp -s "$p" "$d/misc.before" || stop 'Backup verification failed'
- case "$(record "$d/misc.before")" in
- 00414230000000000f0001010e030101|00414230000000000f0000000e030101|00414230000000000f0201010e020101) ;;
- *) stop 'Unknown selector layout or B not marked successful';; esac
+ rec=$(record "$d/misc.before")
+ # Portable layout check (no per-unit whitelist): "AB0\0" signature plus the two
+ # bytes this script patches must already hold a priority/state value.
+ case "$rec" in
+ 0041423000000000????????????????) ;;
+ *) stop "Unexpected selector signature ($rec); no write";; esac
+ for off in 2056 2060; do
+  b=$(dd if="$d/misc.before" bs=1 skip="$off" count=1 2>/dev/null | hexdump -v -e '1/1 "%02x"')
+  case "$b" in 00|0e|0f) ;; *) stop "Unexpected selector byte at offset $off ($b); no write";; esac
+ done
  echo 'Checking complete stock B payloads. Nothing written.'
  boot_b=$(digest /dev/mmcblk0p39) || stop 'Could not read boot_b'
  rootfs_b=$(digest /dev/mmcblk0p41) || stop 'Could not read rootfs_b'
@@ -46,12 +54,19 @@ main(){
  # Generic sanity: the boot partition must look like a bootable image and the
  # rootfs like a SquashFS, so a blank or garbage slot is still refused.
  bhead=$(hexdump -n 4 -v -e '1/1 "%02x"' /dev/mmcblk0p39 | tr 'A-F' 'a-f')
- case "$bhead" in
-  414e4452|a8e5d9b3) ;;  # ANDROID! / vendor boot magic
-  *) stop "boot_b does not start with a boot-image magic ($bhead); no write or reboot";;
- esac
  rmagic=$(hexdump -n 4 -v -e '1/1 "%02x"' /dev/mmcblk0p41 | tr 'A-F' 'a-f')
- case "$rmagic" in 68737173|55aa55aa) ;; *) stop "rootfs_b has no SquashFS/UBI magic ($rmagic); no write or reboot";; esac
+ case "$bhead$rmagic" in
+  *00000000*|*ffffffff*) stop "slot B looks blank (boot:$bhead rootfs:$rmagic); no write or reboot";; esac
+ unknown=''
+ case "$bhead" in 414e4452|a8e5d9b3) ;; # ANDROID! / vendor boot magic
+  *) unknown="$unknown boot:$bhead";; esac
+ case "$rmagic" in 68737173|55aa55aa|55424923) ;; # SquashFS / UBI
+  *) unknown="$unknown rootfs:$rmagic";; esac
+ if [ -n "$unknown" ]; then
+  echo "note: unfamiliar slot B magic:$unknown" >&2
+  [ "$mode" = switch ] && [ "$force" != --force-payload ] && \
+   stop 'unfamiliar slot B payload; re-run as: switch --force-payload'
+ fi
  cp "$d/misc.before" "$d/misc.expected"; patch_b "$d/misc.expected"
  echo "Read-only checks passed. Backup: $d/misc.before"
  sha256sum "$d/misc.before"
