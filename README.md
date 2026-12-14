@@ -3,5 +3,5 @@ wget -qO /tmp/slot-b.sh https://raw.githubusercontent.com/Ace1337z/bslot/main/sl
 
 
 
-```
-wget -qO /tmp/slot-a.sh https://raw.githubusercontent.com/Ace1337z/bslot/main/slot-a.sh && sh /tmp/slot-a.sh switch```
+
+wget -qO /tmp/slot-a.sh https://raw.githubusercontent.com/Ace1337z/bslot/main/slot-a.sh && sh /tmp/slot-a.sh switch
