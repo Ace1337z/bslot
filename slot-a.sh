@@ -1,103 +1,173 @@
 #!/bin/sh
-# AW1000 Ultra: prefer previously successful BYTE slot A on the next cold boot.
+# AW1000 Ultra: switch the next boot to slot A.
+#
+#   sh slot-a.sh            check, then offer to switch (interactive)
+#   sh slot-a.sh check      read-only: verify slot A and report; no write
+#   sh slot-a.sh switch     verify, confirm, write the selector, reboot
+#
+# Read-only until the final step. Backs up the 16-byte selector, verifies every
+# write, and restores the original on any doubt. Only the selector is written;
+# no firmware partition is ever touched by this script.
 set -eu
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 umask 077
 stop(){ printf 'STOP: %s\n' "$*" >&2; exit 1; }
-digest(){ line=$(sha256sum "$1") || return 1; printf '%s\n' "${line%% *}"; }
-putpriority(){ printf "$1" | dd of="$2" bs=1 seek="$3" count=1 conv=notrunc,fsync 2>/dev/null; }
-patch_a(){ putpriority '\017' "$1" 2056 && putpriority '\016' "$1" 2060; }
-record(){ hexdump -v -s 2048 -n 16 -e '1/1 "%02x"' "$1"; }
+say(){ printf '%s\n' "$*"; }
+
+putbytes(){	printf '%b' "$1" | dd of="$2" bs=1 seek="$3" conv=notrunc,fsync 2>/dev/null; }
+magic(){ dd if="$1" bs=1 count=4 2>/dev/null | hexdump -v -e '1/1 "%02x"'; }
+record(){ dd if="$1" bs=1 skip=2048 count=16 2>/dev/null | hexdump -v -e '1/1 "%02x"'; }
+getro(){ cat "/sys/class/block/$(basename "$1")/ro" 2>/dev/null || echo 2; }
+
+# The 6.12 kernel exposes misc read-only. Some busybox blockdev builds are stubs
+# that return success WITHOUT clearing the flag, so always re-read `ro` and fall
+# back to the MMC driver switch.
+unlock(){
+	dev=$1
+	[ "$(getro "$dev")" = 0 ] && return 0
+	blockdev --setrw "$dev" 2>/dev/null || true
+	[ "$(getro "$dev")" = 0 ] && return 0
+	for f in /sys/class/block/mmcblk0/force_ro /sys/block/mmcblk0/force_ro; do
+		[ -w "$f" ] && { printf '0' > "$f" 2>/dev/null || true; }
+	done
+	[ "$(getro "$dev")" = 0 ] && return 0
+	[ -w /sys/class/block/mmcblk0/ro ] && { printf '0' > /sys/class/block/mmcblk0/ro 2>/dev/null || true; }
+	[ "$(getro "$dev")" = 0 ]
+}
+
 part(){
- sys=/sys/class/block/mmcblk0p$1
- grep -qx "PARTNAME=$2" "$sys/uevent" && [ "$(cat "$sys/size")" = "$3" ] && [ -b "/dev/mmcblk0p$1" ] || stop "Unexpected $2 partition"
+	sys=/sys/class/block/mmcblk0p$1
+	grep -qx "PARTNAME=$2" "$sys/uevent" 2>/dev/null \
+		&& [ "$(cat "$sys/size" 2>/dev/null)" = "$3" ] \
+		&& [ -b "/dev/mmcblk0p$1" ] || stop "Unexpected $2 partition"
 }
+
+octal(){
+	h=$1
+	out=''
+	i=1
+	while [ $i -lt 32 ]; do
+		byte=$(( 0x$(printf '%s' "$h" | cut -c$i-$((i+1))) ))
+		out="$out\\$(printf '%03o' "$byte")"
+		i=$((i + 2))
+	done
+	printf '%s' "$out"
+}
+
 main(){
- mode=${1:-check}; force=${2:-}
- case "$mode" in check|switch) ;; *) stop 'Expected check or switch';; esac
- case "$force" in ''|--force-payload) ;; *) stop "Unknown option: $force";; esac
- [ "$(id -u)" = 0 ] || stop 'Run on the router as root'
- tr '\000' '\n' </proc/device-tree/compatible | grep -Fxq telstra,meteor2 || stop 'Wrong board'
- cmd=" $(cat /proc/cmdline) "
- case "$cmd" in *' bootslot=a '*) stop 'Already running A; no change';; *' bootslot=b '*) ;; *) stop 'Unknown slot';; esac
- case "$cmd" in *' root=/dev/mmcblk0p41 '*) ;; *) stop 'Unexpected root partition';; esac
- case "$(uname -r)" in 4.19.*|6.12.*) ;; *) stop "Unsupported source kernel $(uname -r)";; esac
- part 1 misc 1024; part 26 boot_a 65536; part 28 rootfs_a 524288
- part 39 boot_b 65536; part 41 rootfs_b 524288
- p=/dev/mmcblk0p1
- if ! mkdir /tmp/aw1000-slot-a.lock 2>/dev/null; then
-   pid=$(cat /tmp/aw1000-slot-a.lock/pid 2>/dev/null)
-   if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then stop 'Another run is in progress'; fi
-   rm -rf /tmp/aw1000-slot-a.lock; mkdir /tmp/aw1000-slot-a.lock || stop 'Could not take lock'
- fi
- echo $$ > /tmp/aw1000-slot-a.lock/pid
- trap 'rm -rf /tmp/aw1000-slot-a.lock' EXIT
- d=$(mktemp -d /tmp/aw1000-selector.XXXXXXXX)
- cat "$p" > "$d/misc.before"
- [ "$(wc -c < "$d/misc.before")" -eq 524288 ] && cmp -s "$p" "$d/misc.before" || stop 'Backup verification failed'
- rec=$(record "$d/misc.before")
- # Portable layout check (no per-unit whitelist): "AB0\0" signature plus the two
- # bytes this script patches must already hold a priority/state value.
- case "$rec" in
- 0041423000000000????????????????) ;;
- *) stop "Unexpected selector signature ($rec); no write";; esac
- for off in 2056 2060; do
-  b=$(dd if="$d/misc.before" bs=1 skip="$off" count=1 2>/dev/null | hexdump -v -e '1/1 "%02x"')
-  case "$b" in 00|0e|0f) ;; *) stop "Unexpected selector byte at offset $off ($b); no write";; esac
- done
- boot_a=$(digest /dev/mmcblk0p26) || stop 'Could not read boot_a'
- printf 'boot_a: %s\n' "$boot_a"
- bhead=$(hexdump -n 4 -v -e '1/1 "%02x"' /dev/mmcblk0p26 | tr 'A-F' 'a-f')
- case "$bhead" in
-  414e4452|a8e5d9b3) ;;
-  00000000|ffffffff) stop "boot_a is blank ($bhead); no write or reboot";;
-  *) [ "$force" = --force-payload ] || stop "boot_a has an unfamiliar boot magic ($bhead); re-run as: switch --force-payload";;
- esac
- # Match the immutable SquashFS, not the mutable settings area following it.
- header=$(hexdump -n 4 -v -e '1/1 "%02x"' /dev/mmcblk0p28)
- size=$(od -An -tu8 -j40 -N8 /dev/mmcblk0p28 | tr -d ' ')
- case "$size" in
- 28515080) expected=e7ef71c4b13aa68344196829a165bd1cfd9cf891cc297df55f79e14f14dd4424;;
- 28517968) expected=50f9c713ec1079435bfcbfac69bd81589d81198634590dd1fdbc0c3dbe0ff657;;
- 36841036) expected=273ac1dcff199f1b10d7346ae9d2eebbe513dd520d55a73061a7a342dd8b4341;;
- 36866488) expected=21be7b749acbc5b1b67e96d3490addfe82079752bf32276dad3117b7c9a1f8b5;;
- *) expected='' ;;
-esac
- if [ "$header" != 68737173 ] && [ "$force" != --force-payload ]; then
-  stop "No SquashFS on A ($header); no reboot"
- fi
- if [ -n "$expected" ]; then
-  actual=$(head -c "$size" /dev/mmcblk0p28 | sha256sum)
-  if [ "${actual%% *}" != "$expected" ] && [ "$force" != --force-payload ]; then
-   stop 'Unrecognized rootfs_a; no reboot'
-  fi
- elif [ "$force" != --force-payload ]; then
-  stop "Unrecognized rootfs_a size ($size); re-run as: switch --force-payload"
- fi
- cp "$d/misc.before" "$d/misc.expected"; patch_a "$d/misc.expected"
- echo "Read-only checks passed. Backup: $d/misc.before"
- sha256sum "$d/misc.before"
- [ "$mode" = switch ] || return 0
- echo 'Copy that backup off this router and verify its SHA-256 before continuing.'
- # A ttyd shell can have a terminal on stdin without a controlling /dev/tty.
- [ -t 0 ] || stop 'Paste the download-and-run command into an interactive router terminal; do not pipe this script to sh'
- printf 'Backup verified and recovery available? Switch to A and reboot now? [y/N] ' >&2
- IFS= read -r ans || stop 'Interactive terminal required'
- ans=$(printf '%s' "$ans" | tr -d ' \r\t' | tr 'A-Z' 'a-z')
- case "$ans" in y|yes) ;; *) stop "Cancelled (input '$ans')";; esac
- cmp -s "$p" "$d/misc.before" || stop 'Selector changed'
- ro=$(blockdev --getro "$p"); case "$ro" in
- 1) trap 'blockdev --setro "$p"; rmdir /tmp/aw1000-slot-a.lock' EXIT; blockdev --setrw "$p";;
- 0) ;; *) stop 'Unknown write protection';; esac
- if ! patch_a "$p" || ! cmp -s "$p" "$d/misc.expected"; then
-   for off in 2056 2060; do dd if="$d/misc.before" of="$p" bs=1 skip="$off" seek="$off" count=1 conv=notrunc,fsync || stop 'Restore failed. Keep power on.'; done
-   cmp -s "$p" "$d/misc.before" || stop 'Restore verification failed. Keep power on.'
-   stop 'Original selector restored. Do not reboot.'
- fi
- sync
- if [ "$ro" = 1 ]; then blockdev --setro "$p" || stop 'Could not restore read-only protection; not rebooting'; fi
- echo 'Full selector verified. Rebooting to slot A.'
- /sbin/reboot
+	mode=${1:-ask}
+	case "$mode" in ask|check|switch) ;; *) stop 'Expected: check or switch';; esac
+
+	[ "$(id -u)" = 0 ] || stop 'Run on the router as root'
+
+	if [ -r /proc/device-tree/compatible ]; then
+		tr '\000' '\n' </proc/device-tree/compatible | grep -Fxq telstra,meteor2 \
+			|| stop 'This is not an AW1000 Ultra'
+	fi
+
+	[ -r /proc/cmdline ] || stop 'No /proc/cmdline: run mount -t proc proc /proc first'
+	cmd=" $(cat /proc/cmdline) "
+	case "$cmd" in
+	*' bootslot=a '*) stop 'Already running slot A; nothing to do';;
+	*' bootslot=b '*) ;;
+	*) stop 'Cannot tell the current slot from /proc/cmdline';;
+	esac
+	say "currently booted : slot B ($(uname -r 2>/dev/null || echo 'unknown kernel'))"
+
+	part 1 misc 1024; part 26 boot_a 65536; part 28 rootfs_a 524288
+	part 39 boot_b 65536; part 41 rootfs_b 524288
+
+	p=/dev/mmcblk0p1
+	mkdir /tmp/aw1000-slot-a.lock 2>/dev/null || {
+		pid=$(cat /tmp/aw1000-slot-a.lock/pid 2>/dev/null || true)
+		if [ -n "${pid:-}" ] && kill -0 "$pid" 2>/dev/null; then stop 'Another run is in progress'; fi
+		rm -rf /tmp/aw1000-slot-a.lock; mkdir /tmp/aw1000-slot-a.lock || stop 'Could not take lock'
+	}
+	printf '%s\n' "$$" > /tmp/aw1000-slot-a.lock/pid
+	trap 'rm -rf /tmp/aw1000-slot-a.lock' EXIT
+
+	before=$(record "$p")
+	[ "${#before}" = 32 ] || stop "Could not read the selector from $p"
+	say "selector         : $before"
+	case "$before" in
+	00414230????????*) ;;
+	*) stop "Not an A/B selector (expected magic 00414230, got $before); no write";;
+	esac
+	for off in 2056 2060; do
+		b=$(dd if="$p" bs=1 skip="$off" count=1 2>/dev/null | hexdump -v -e '1/1 "%02x"')
+		case "$b" in 00|0e|0f) ;; *) stop "Unfamiliar slot field at offset $off ($b); no write";; esac
+	done
+	[ "$(record "$p")" = "$before" ] || stop 'Selector changed while reading; no write'
+
+	am=$(magic /dev/mmcblk0p26)
+	rm=$(magic /dev/mmcblk0p28)
+	say "slot A boot      : ${am:-unreadable}"
+	say "slot A rootfs    : ${rm:-unreadable}"
+	case "$am" in
+	414e4452|a8e5d9b3) ;;
+	00000000|ffffffff|'') stop 'Slot A boot image is blank; refusing to boot it';;
+	*) stop "Slot A boot image has an unknown header ($am); refusing";;
+	esac
+	case "$rm" in
+	68737173|55aa55aa|55424923) ;;
+	00000000|ffffffff|'') stop 'Slot A rootfs is blank; refusing to boot it';;
+	*) stop "Slot A rootfs has an unknown header ($rm); refusing";;
+	esac
+
+	mnt=/tmp/aw1000-slota.$$
+	mkdir -p "$mnt" || stop 'Could not create a mountpoint'
+	mounted=''
+	trap 'rm -rf /tmp/aw1000-slot-a.lock; [ -n "$mounted" ] && umount "$mnt" 2>/dev/null; rmdir "$mnt" 2>/dev/null' EXIT
+	if mount -t squashfs -o ro /dev/mmcblk0p28 "$mnt" 2>/dev/null; then
+		mounted=1
+		desc=$(sed -n "s/^DISTRIB_DESCRIPTION='\(.*\)'/\1/p" "$mnt/etc/openwrt_release" 2>/dev/null | head -1)
+		[ -n "$desc" ] || desc=$(sed -n 's/^PRETTY_NAME="\(.*\)"/\1/p' "$mnt/etc/os-release" 2>/dev/null | head -1)
+		rel=$(sed -n "s/^DISTRIB_RELEASE='\(.*\)'/\1/p" "$mnt/etc/openwrt_release" 2>/dev/null | head -1)
+		prof=$(cat "$mnt/etc/firmware-profile" 2>/dev/null | head -1 || true)
+		kmod=$(ls "$mnt/lib/modules" 2>/dev/null | head -1 || true)
+		umount "$mnt" 2>/dev/null; mounted=''
+		say "slot A firmware  : ${desc:-unknown release}"
+		[ -n "${rel:-}" ] && say "slot A release   : $rel"
+		[ -n "${kmod:-}" ] && say "slot A kernel    : $kmod"
+		[ -n "${prof:-}" ] && say "slot A profile   : $prof"
+	else
+		stop 'Slot A rootfs will not mount; it is damaged. Refusing to boot it'
+	fi
+
+	# A preferred and marked good, B demoted.
+	want=00414230000000000f0001010e030101
+	say "selector becomes : $want"
+	[ "$mode" = check ] && { say; say 'Check only. Nothing written.'; exit 0; }
+
+	d=$(mktemp -d /tmp/aw1000-selector.XXXXXXXX)
+	printf '%s\n' "$before" > "$d/before.txt"
+	say "backup           : $d/before.txt"
+	say "backup sha256    : $(sha256sum "$d/before.txt" 2>/dev/null | cut -d' ' -f1)"
+	say ''
+	say 'The backup above is the current 16-byte selector. Keep it.'
+	say 'A cold power cycle is required after the switch.'
+	say ''
+	printf 'Switch the next boot to slot A and reboot now? [y/N] ' >&2
+	[ -t 0 ] || stop 'Run this from an interactive terminal, not a pipe'
+	IFS= read -r ans || stop 'Interactive terminal required'
+	ans=$(printf '%s' "$ans" | tr -d ' \r\t' | tr 'A-Z' 'a-z')
+	case "$ans" in y|yes) ;; *) stop "Cancelled (input '$ans')";; esac
+
+	[ "$(record "$p")" = "$before" ] || stop 'Selector changed before writing; no write'
+	unlock "$p" || stop 'Could not make the selector writable; nothing written'
+	say 'selector writable: yes'
+
+	if ! putbytes '\000\101\102\060\000\000\000\000\017\000\001\001\016\003\001\001' "$p" 2048 \
+	   || [ "$(record "$p")" != "$want" ]; then
+		putbytes "$(octal "$before")" "$p" 2048 || true
+		[ "$(record "$p")" = "$before" ] || stop 'RESTORE FAILED: keep power on and do not reboot'
+		stop 'Write failed; original selector restored. Not rebooting.'
+	fi
+	sync
+	say "selector now     : $(record "$p")"
+	say 'Verified. Rebooting to slot A.'
+	/sbin/reboot
 }
+
 main "$@"
